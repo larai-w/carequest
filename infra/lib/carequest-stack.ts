@@ -103,10 +103,30 @@ export class CareQuestStack extends cdk.Stack {
       removalPolicy: cdk.RemovalPolicy.RETAIN,
     });
 
+    // cdk-nag APIG1/APIG6: アクセスログとエラーの実行ログ。
+    // プライバシーのため、IP・利用者 ID・本文は記録しない(経路・状態・時間だけ)。
+    const apiAccessLogs = new logs.LogGroup(this, 'CareQuestApiAccessLogs', {
+      retention: logs.RetentionDays.ONE_MONTH,
+    });
+
     const api = new apigateway.RestApi(this, 'CareQuestApi', {
       restApiName: 'CareQuest API',
       deployOptions: {
         stageName: 'dev',
+        accessLogDestination: new apigateway.LogGroupLogDestination(apiAccessLogs),
+        accessLogFormat: apigateway.AccessLogFormat.custom(
+          JSON.stringify({
+            requestId: apigateway.AccessLogField.contextRequestId(),
+            requestTime: apigateway.AccessLogField.contextRequestTime(),
+            httpMethod: apigateway.AccessLogField.contextHttpMethod(),
+            resourcePath: apigateway.AccessLogField.contextResourcePath(),
+            status: apigateway.AccessLogField.contextStatus(),
+            responseLength: apigateway.AccessLogField.contextResponseLength(),
+            integrationLatency: apigateway.AccessLogField.contextIntegrationLatency(),
+          }),
+        ),
+        loggingLevel: apigateway.MethodLoggingLevel.ERROR,
+        dataTraceEnabled: false,
         // T29: 課金攻撃リスク(R-05)軽減。個人アプリの想定スループットに合わせた
         // 緩やかなスロットリング(10 rps / バースト 20)。API キーなしで
         // アカウント全体の上限(10,000 rps)に達することを防ぐ防波堤
