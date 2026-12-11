@@ -24,7 +24,7 @@ Opt-in (`CDK_NAG=1`): the normal synth and the 105 infra tests are unchanged. CI
 | COG2 — MFA not required | Warning | 1 | `CareQuestUserPool` | Optional TOTP is a candidate | pending |
 | COG8 — not on the Plus feature plan | Error | 1 | `CareQuestUserPool` | Per-user cost; probably accept with a reason | pending |
 | IAM4 — AWS managed policy | Error | 4 | Lambda service roles, API Gateway CloudWatch role | CDK defaults (`AWSLambdaBasicExecutionRole`, `AmazonAPIGatewayPushToCloudWatchLogs`); commonly accepted with a reason | pending |
-| L1 — Lambda not on the latest runtime | Error | 3 | `CareQuestApiHandler`, `CareQuestFeedbackHandler`, `CareQuestFeedbackDigestHandler` | Candidate fix: move to the newest supported Node.js runtime after tests pass | pending |
+| L1 — Lambda not on the latest runtime | Error | 3 | `CareQuestApiHandler`, `CareQuestFeedbackHandler`, `CareQuestFeedbackDigestHandler` | cdk-nag compares against `nodejs26.x`, which is a **preview** runtime (not for production per AWS). `nodejs24.x` is the newest GA runtime, deprecation 2028-04-30. Suggest: accept with this reason; revisit when 26 is GA | pending |
 | SNS3 — topic does not enforce SSL for publishers | Error | 1 | `CareQuestAlertTopic` | Candidate fix: `enforceSSL: true` (small change) | pending |
 
 Static check of the synthesized template only. No resource changed in this PR.
