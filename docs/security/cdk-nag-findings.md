@@ -19,7 +19,7 @@ Opt-in (`CDK_NAG=1`): the normal synth and the 105 infra tests are unchanged. CI
 | APIG1 — no access logging | Error | 1 | `CareQuestApi/DeploymentStage.dev` | Candidate fix: access logs to CloudWatch Logs, short retention, no bodies | pending |
 | APIG6 — CloudWatch logging not enabled for all methods | Error | 1 | same stage | Candidate fix together with APIG1 (`loggingLevel: ERROR`) | pending |
 | APIG2 — no request validation | Error | 1 | `CareQuestApi` | Candidate fix: a request validator for body/params on POST routes | pending |
-| APIG3 — stage not associated with WAFv2 | Warning | 1 | same stage | CareReady and the medication app already use WAF; cost and need to be weighed | pending |
+| APIG3 — stage not associated with WAFv2 | Warning | 1 | same stage | CareReady has a WAF web ACL in code but off by default for cost (about US$7/month, decision 2026-08-17); the same trade-off applies here | pending |
 | COG1 — password policy weaker than the rule | Error | 1 | `CareQuestUserPool` | Check the current policy against the rule (length 8, all character classes) | pending |
 | COG2 — MFA not required | Warning | 1 | `CareQuestUserPool` | Optional TOTP is a candidate | pending |
 | COG8 — not on the Plus feature plan | Error | 1 | `CareQuestUserPool` | Per-user cost; probably accept with a reason | pending |
