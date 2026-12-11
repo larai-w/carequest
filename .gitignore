@@ -25,6 +25,7 @@
 
 # infrastructure build artifacts
 /infra/cdk.out/
+/infra/cdk.out.nag/
 /infra/dist/
 /infra/outputs.json
 
