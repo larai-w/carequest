@@ -125,3 +125,18 @@ jobs:
 
       - name: CDK synth
         run: npm run synth
+
+      - name: cdk-nag security report (non-blocking)
+        continue-on-error: true
+        env:
+          CDK_NAG: "1"
+        run: |
+          npx --no-install cdk synth --quiet -o cdk.out.nag --no-staging || true
+          python3 - <<'PY'
+          import csv, collections, glob
+          rows = [r for f in glob.glob("cdk.out.nag/AwsSolutions-*-NagReport.csv") for r in csv.DictReader(open(f))]
+          bad = collections.Counter(r["Rule ID"] for r in rows if r["Compliance"] == "Non-Compliant")
+          print(f"cdk-nag non-compliant findings: {sum(bad.values())}")
+          for rule, n in sorted(bad.items()):
+              print(f"  {rule}: {n}")
+          PY
