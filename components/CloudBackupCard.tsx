@@ -18,6 +18,7 @@ function readSignedInFlag(): boolean {
 interface CloudBackupCardProps {
   onBackup: () => void;
   onRestore: () => void;
+  retryRestore: boolean;
   // 親が管理する穏やかな結果メッセージ(importMessage と同じ方式)。
   message: string;
   // バックアップ/復元の実行中はボタンを無効化する。
@@ -36,7 +37,7 @@ interface CloudBackupCardProps {
  * - 初回描画(SSR/hydration)は常に「未サインイン」で描き、hydration 後にフラグを
  *   読んで差し替える(mismatch を避ける・AuthPanel と同じ方針)。
  */
-export default function CloudBackupCard({ onBackup, onRestore, message, busy }: CloudBackupCardProps) {
+export default function CloudBackupCard({ onBackup, onRestore, retryRestore, message, busy }: CloudBackupCardProps) {
   // 初回描画(SSR/hydration)は必ず false(未サインイン)。hydration 完了後に
   // 軽量フラグの値へ切り替わる(useSyncExternalStore ベースで mismatch を避ける)。
   const [maybeSignedIn] = useHydratedState<boolean>(false, readSignedInFlag);
@@ -67,9 +68,10 @@ export default function CloudBackupCard({ onBackup, onRestore, message, busy }: 
           type="button"
           onClick={onRestore}
           disabled={busy}
-          className="min-h-[44px] rounded-full bg-stone-100 px-4 py-2 text-sm text-stone-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-2 hover:bg-stone-200 disabled:opacity-60"
+          aria-describedby={retryRestore ? "cloud-result" : undefined}
+          className={`min-h-[44px] rounded-full px-4 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-2 disabled:opacity-60 ${retryRestore ? "bg-stone-800 text-base font-medium text-white hover:bg-stone-700" : "bg-stone-100 text-sm text-stone-700 hover:bg-stone-200"}`}
         >
-          クラウドから復元
+          {retryRestore ? "もう一度読み込む" : "クラウドから復元"}
         </button>
       </div>
       {!maybeSignedIn ? (
@@ -82,11 +84,14 @@ export default function CloudBackupCard({ onBackup, onRestore, message, busy }: 
           {lastBackupLine(getLastCloudBackupAt(), isAutoBackupPaused())}
         </p>
       )}
-      {message ? (
-        <p className="mt-3 rounded-2xl bg-amber-50 px-3 py-3 text-base leading-6 text-stone-700">
-          {message}
-        </p>
-      ) : null}
+      <p
+        id="cloud-result"
+        role="status"
+        aria-atomic="true"
+        className={message ? "mt-3 rounded-2xl bg-amber-50 px-3 py-3 text-base leading-6 text-stone-700" : "sr-only"}
+      >
+        {message}
+      </p>
     </section>
   );
 }
