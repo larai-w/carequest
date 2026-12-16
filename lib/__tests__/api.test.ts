@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { fetchAuthSession, deleteUser } from "@aws-amplify/auth";
 
 // Amplify の初期化と認証モジュールをモックする。
@@ -45,9 +45,17 @@ function mockFetch(body: unknown, ok = true) {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
 }
 
+function mockReadSession() {
+  type Session = Awaited<ReturnType<typeof fetchAuthSession>>;
+  vi.mocked(fetchAuthSession).mockResolvedValueOnce({
+    tokens: { idToken: { toString: () => "fixture" } },
+  } as Session);
+}
+
 describe("fetchCareEntries", () => {
   beforeEach(() => {
     vi.unstubAllGlobals();
+    mockReadSession();
     // NEXT_PUBLIC_API_URL を設定して entriesEndpoint が空でないようにする
     vi.stubEnv("NEXT_PUBLIC_API_URL", "https://example.com/api");
   });
@@ -198,6 +206,81 @@ describe("fetchCareEntries", () => {
 
     const { fetchCareEntries } = await import("@/lib/api");
     await expect(fetchCareEntries()).resolves.toEqual([]);
+  });
+});
+
+describe("fetchCareEntriesResult", () => {
+  afterEach(() => {
+    vi.mocked(fetchAuthSession).mockReset();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  beforeEach(() => {
+    vi.resetModules();
+    vi.unstubAllGlobals();
+    vi.stubEnv("NEXT_PUBLIC_API_URL", "https://example.invalid/api");
+  });
+
+  it("空の配列は読み込み成功", async () => {
+    mockReadSession();
+    mockFetch([]);
+    const { fetchCareEntriesResult } = await import("@/lib/api");
+    expect(await fetchCareEntriesResult()).toEqual({ status: "ok", entries: [], partial: false });
+  });
+
+  it.each([{ body: null }, { body: { items: [] } }, { body: [null, {}] }])("読める配列でなければ失敗 ($body)", async ({ body }) => {
+    mockReadSession();
+    mockFetch(body);
+    const { fetchCareEntriesResult } = await import("@/lib/api");
+    expect(await fetchCareEntriesResult()).toEqual({ status: "failed" });
+  });
+
+  it("読める分を残し、一部未完了と伝える", async () => {
+    mockReadSession();
+    mockFetch([{ id: "example", date: "2030-01-02", points: 1 }, null]);
+    const { fetchCareEntriesResult } = await import("@/lib/api");
+    expect(await fetchCareEntriesResult()).toMatchObject({
+      status: "ok", entries: [{ id: "example" }], partial: true,
+    });
+  });
+
+  it.each([401, 403, 503])("HTTP %i は空の配列にしない", async status => {
+    mockReadSession();
+    const json = vi.fn();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status, json }));
+    const { fetchCareEntriesResult } = await import("@/lib/api");
+    expect(await fetchCareEntriesResult()).toEqual({
+      status: status === 503 ? "failed" : "auth-unconfirmed",
+    });
+    expect(json).not.toHaveBeenCalled();
+  });
+
+  it("通信エラーと壊れたJSONを空扱いしない", async () => {
+    mockReadSession();
+    mockReadSession();
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ ok: true, json: vi.fn().mockRejectedValue(new Error("invalid")) }));
+    const { fetchCareEntriesResult } = await import("@/lib/api");
+    expect(await fetchCareEntriesResult()).toEqual({ status: "failed" });
+    expect(await fetchCareEntriesResult()).toEqual({ status: "failed" });
+  });
+
+  it("認証を確かめられないときは送信しない", async () => {
+    vi.mocked(fetchAuthSession).mockRejectedValueOnce(new Error("offline"));
+    vi.stubGlobal("fetch", vi.fn());
+    const { fetchCareEntriesResult } = await import("@/lib/api");
+    expect(await fetchCareEntriesResult()).toEqual({ status: "auth-unconfirmed" });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("取得先がないときも成功の0件にしない", async () => {
+    vi.stubEnv("NEXT_PUBLIC_API_URL", "");
+    vi.stubGlobal("fetch", vi.fn());
+    const { fetchCareEntriesResult } = await import("@/lib/api");
+    expect(await fetchCareEntriesResult()).toEqual({ status: "failed" });
+    expect(fetch).not.toHaveBeenCalled();
   });
 });
 

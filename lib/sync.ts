@@ -1,5 +1,5 @@
 import { loadCareState, saveCareState } from "@/lib/storage";
-import { backupCareLogs, checkCurrentDeviceOwner, checkSignIn, deleteCloudEntry, fetchCareEntries } from "@/lib/api";
+import { backupCareLogs, checkCurrentDeviceOwner, checkSignIn, deleteCloudEntry, fetchCareEntriesResult } from "@/lib/api";
 import { mergeRestoredLogs } from "@/lib/backup";
 import { flushPendingCloudDeletes, withoutPendingDeletes } from "@/lib/cloudDeletes";
 
@@ -9,8 +9,7 @@ import { flushPendingCloudDeletes, withoutPendingDeletes } from "@/lib/cloudDele
 // 方針(design-sync.md §5 Phase B / §4.3):
 // - 復元(サーバー→ローカル)→ バックアップ(ローカル→サーバー)の順に実行。
 //   先に復元して和集合を作り、その全 logs を冪等 PUT で送る。
-// - すべて背景で静かに。失敗は握りつぶし、次のトリガー(次回サインイン・次回記録)で
-//   再送する。冪等 PUT(T27)なので単純再送で安全。指数バックオフ等は入れない。
+// - 読み込みと送信の結果は分けて伝える。自動の再試行は増やさない。
 // - ローカルは source of truth。復元は「既存優先」でローカルを上書きしない。
 // - 結果は事実どおりに返す。画面は「試みた」を「できた」と言わない(2026-09-14 /hci-check クラウド控え #2)。
 
@@ -27,6 +26,28 @@ function notifySynced(): void {
   }
 }
 
+export type RestoreResult =
+  | { status: "ok"; restoredCount: number; empty: boolean }
+  | { status: "partial"; restoredCount: number }
+  | { status: "auth-unconfirmed" }
+  | { status: "failed" }
+  | { status: "save-failed" };
+
+/** ログインと端末の持ち主を確認した後の、手動・自動共通の復元処理。 */
+export async function restoreCloudEntries(): Promise<RestoreResult> {
+  const read = await fetchCareEntriesResult();
+  if (read.status !== "ok") return read;
+  try {
+    const entries = withoutPendingDeletes(read.entries);
+    const { state, importedLogCount } = mergeRestoredLogs(loadCareState(), entries);
+    if (importedLogCount > 0 && !saveCareState(state)) return { status: "save-failed" };
+    if (read.partial) return { status: "partial", restoredCount: importedLogCount };
+    return { status: "ok", restoredCount: importedLogCount, empty: read.entries.length === 0 };
+  } catch {
+    return { status: "save-failed" };
+  }
+}
+
 export interface SignInSyncResult {
   // 未サインイン(同期不要・ローカル保存で完結が正常)。
   skipped: boolean;
@@ -40,7 +61,8 @@ export interface SignInSyncResult {
   paused: boolean;
   // クラウドとのやりとりを止めた理由(#1)。null なら止めていない。
   // unreachable: 通信できず、ログインしているか確かめられなかった。
-  blocked: null | "other-account" | "unknown" | "unreachable";
+  blocked: null | "other-account" | "unknown" | "unreachable" | "auth-unconfirmed";
+  restoreIssue?: "failed" | "partial" | "save-failed";
 }
 
 /**
@@ -69,21 +91,13 @@ export async function syncOnSignIn(): Promise<SignInSyncResult> {
     return { skipped: false, restoredCount: 0, backedUp: false, backupTotal: 0, paused: false, blocked: owner };
   }
 
-  // 1. 復元(サーバー→ローカル)。fetchCareEntries は sanitize 済みの入口(T31)。
-  //    既存優先マージなのでローカルの記録は上書きされない。
-  let restoredCount = 0;
-  try {
-    // 端末で取り消した記録は、クラウドに残っていても戻さない(2026-09-14 /hci-check 候補 #3)。
-    const fetched = withoutPendingDeletes(await fetchCareEntries());
-    const { state, importedLogCount } = mergeRestoredLogs(loadCareState(), fetched);
-    if (importedLogCount > 0 && saveCareState(state)) {
-      restoredCount = importedLogCount;
-      // 復元で表示すべき記録が増えたので、マウント中のページに再読込を促す。
-      notifySynced();
-    }
-  } catch {
-    // 復元失敗は握る。ローカルは無傷なので、記録操作をブロックしない。
+  // 1. 取得の直前や応答で認証を確認できなくなったら、送信・削除もしない。
+  const restore = await restoreCloudEntries();
+  if (restore.status === "auth-unconfirmed") {
+    return { skipped: false, restoredCount: 0, backedUp: false, backupTotal: 0, paused: false, blocked: restore.status };
   }
+  const restoredCount = "restoredCount" in restore ? restore.restoredCount : 0;
+  if (restoredCount > 0) notifySynced();
 
   // 2. バックアップ(ローカル→サーバー)。復元後の和集合(全 logs)を冪等 PUT。
   //    以前に送信できなかった記録もここでまとめて再送される。
@@ -110,5 +124,8 @@ export async function syncOnSignIn(): Promise<SignInSyncResult> {
     // 失敗は握る。次トリガーで再送。
   }
 
-  return { skipped: false, restoredCount, backedUp, backupTotal, paused, blocked: null };
+  return {
+    skipped: false, restoredCount, backedUp, backupTotal, paused, blocked: null,
+    restoreIssue: restore.status === "ok" ? undefined : restore.status,
+  };
 }

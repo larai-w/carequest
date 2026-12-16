@@ -230,24 +230,23 @@ export async function syncCareLog(log: CareLog): Promise<SyncResult> {
   }
 }
 
-export async function fetchCareEntries(): Promise<CareLog[]> {
-  if (!entriesEndpoint) {
-    return [];
-  }
+export type CareEntriesResult =
+  | { status: "ok"; entries: CareLog[]; partial: boolean }
+  | { status: "failed" }
+  | { status: "auth-unconfirmed" };
 
+export async function fetchCareEntriesResult(): Promise<CareEntriesResult> {
+  if (!entriesEndpoint) return { status: "failed" };
+  const headers = await getAuthHeaders();
+  if (!headers.Authorization) return { status: "auth-unconfirmed" };
   try {
-    const response = await fetch(entriesEndpoint, {
-      headers: await getAuthHeaders(),
-    });
-    if (!response.ok) {
-      return [];
+    const response = await fetch(entriesEndpoint, { headers });
+    if (response.status === 401 || response.status === 403) {
+      return { status: "auth-unconfirmed" };
     }
+    if (!response.ok) return { status: "failed" };
     const raw: unknown = await response.json();
-    // 生 JSON を信用しない: 配列でなければ空配列に落とし、
-    // 各要素を sanitizeLog で検証して不正な要素は静かに除外する。
-    if (!Array.isArray(raw)) {
-      return [];
-    }
+    if (!Array.isArray(raw)) return { status: "failed" };
     const items: CareLog[] = [];
     for (const entry of raw) {
       const log = sanitizeLog(entry);
@@ -255,10 +254,18 @@ export async function fetchCareEntries(): Promise<CareLog[]> {
         items.push(log);
       }
     }
-    return items;
+    // 元から空の配列と、検証後に一件も残らなかった応答を区別する。
+    if (raw.length > 0 && items.length === 0) return { status: "failed" };
+    return { status: "ok", entries: items, partial: items.length < raw.length };
   } catch {
-    return [];
+    return { status: "failed" };
   }
+}
+
+/** 配列だけを使う旧呼び出し用。復元の成否には fetchCareEntriesResult を使う。 */
+export async function fetchCareEntries(): Promise<CareLog[]> {
+  const result = await fetchCareEntriesResult();
+  return result.status === "ok" ? result.entries : [];
 }
 
 /**

@@ -9,17 +9,16 @@ import UndoNotice from "@/components/UndoNotice";
 import CloudBackupCard from "@/components/CloudBackupCard";
 import FeedbackWidget from "@/components/FeedbackWidget";
 import { loadCareState, saveCareState, resetCareState } from "@/lib/storage";
-import { backupCareLogs, checkCurrentDeviceOwner, checkSignIn, deleteCloudEntry, fetchCareEntries } from "@/lib/api";
+import { backupCareLogs, checkCurrentDeviceOwner, checkSignIn, deleteCloudEntry } from "@/lib/api";
 import { clearCloudState, isAutoBackupPaused, resumeAutoBackup, shouldResumeAutoBackup } from "@/lib/cloudState";
-import { backupStatusMessage } from "@/lib/cloudMessages";
+import { backupStatusMessage, LOGIN_UNCONFIRMED, restoreMessage } from "@/lib/cloudMessages";
 import {
   flushPendingCloudDeletes,
   markDeletedForCloud,
   pendingCloudDeletes,
   unmarkDeletedForCloud,
-  withoutPendingDeletes,
 } from "@/lib/cloudDeletes";
-import { mergeRestoredLogs } from "@/lib/backup";
+import { restoreCloudEntries } from "@/lib/sync";
 import { useHydratedState } from "@/lib/useHydratedState";
 import { getTodayDate, formatLogWhen } from "@/lib/date";
 import { getRecentDaySummaries, type RecentDaySummary } from "@/lib/stats";
@@ -113,6 +112,7 @@ export default function ReflectionPage() {
   // T10 Phase A: クラウドバックアップ/復元の穏やかな結果メッセージと実行中フラグ。
   const [cloudMessage, setCloudMessage] = useState("");
   const [cloudBusy, setCloudBusy] = useState(false);
+  const [retryRestore, setRetryRestore] = useState(false);
   // 展開内容は最新の表示状態から取得し、復元後の件数と明細を一致させる。
   const [expandedDate, setExpandedDate] = useState<string | null>(null);
   const expandedLogs = viewState.allLogs.filter((log) => log.date === expandedDate);
@@ -153,6 +153,7 @@ export default function ReflectionPage() {
   // T10 Phase A: 手動でローカルの全 logs をクラウドへ冪等 PUT する。
   // 失敗しても記録はローカルに残る。文言は責めない・急かさない(design-sync §4)。
   const handleCloudBackup = async () => {
+    setRetryRestore(false);
     setCloudBusy(true);
     setCloudMessage("クラウドにバックアップしています…");
     try {
@@ -182,13 +183,15 @@ export default function ReflectionPage() {
 
   // T10 Phase A: クラウドの記録を取得し、既存優先でローカルにマージする(上書きしない)。
   const handleCloudRestore = async () => {
+    setRetryRestore(false);
     setCloudBusy(true);
     setCloudMessage("クラウドから復元しています…");
     try {
       const signIn = await checkSignIn();
       if (signIn === "unreachable") {
         // 通信できないだけなら「ログインすると」と言わない(2026-09-14 /hci-check「直した後」#1)。
-        setCloudMessage("通信できず、クラウドから読み込めませんでした。記録はこの端末に残っています。通信できる場所で、もう一度お試しください。");
+        setCloudMessage(LOGIN_UNCONFIRMED);
+        setRetryRestore(true);
         return;
       }
       if (signIn === "signed-out") {
@@ -202,23 +205,16 @@ export default function ReflectionPage() {
         );
         return;
       }
-      // fetchCareEntries は sanitize 済みの入口(T31)。生 JSON を信用しない。
-      // 取り消した記録は、クラウドに残っていても戻さない(候補 #3)。
-      const fetched = withoutPendingDeletes(await fetchCareEntries());
-      const { state, importedLogCount } = mergeRestoredLogs(loadCareState(), fetched);
-      void flushPendingCloudDeletes(deleteCloudEntry).catch(() => undefined);
-      if (!saveCareState(state)) {
-        setCloudMessage("保存できませんでした。今ある記録はそのままです。端末の空き容量などを確認して、もう一度復元してください。");
-        return;
+      const result = await restoreCloudEntries();
+      if (result.status === "ok" || result.status === "partial") {
+        if (result.restoredCount > 0) setViewState(loadReflectionViewState());
+        void flushPendingCloudDeletes(deleteCloudEntry).catch(() => undefined);
       }
-      setViewState(loadReflectionViewState());
-      setCloudMessage(
-        importedLogCount > 0
-          ? `${importedLogCount}件の記録を読み込みました。`
-          : "読み込みは完了しました。新しく増えた記録はありませんでした。",
-      );
+      setRetryRestore(result.status !== "ok");
+      setCloudMessage(restoreMessage(result));
     } catch {
-      setCloudMessage("同期できませんでした。記録はこの端末にちゃんと残っています。");
+      setRetryRestore(true);
+      setCloudMessage("復元を確認できませんでした。");
     } finally {
       setCloudBusy(false);
     }
@@ -691,6 +687,7 @@ export default function ReflectionPage() {
         <CloudBackupCard
           onBackup={handleCloudBackup}
           onRestore={handleCloudRestore}
+          retryRestore={retryRestore}
           message={cloudMessage}
           busy={cloudBusy}
         />

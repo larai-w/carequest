@@ -116,6 +116,7 @@ describe("syncOnSignIn", () => {
     const { syncOnSignIn } = await import("@/lib/sync");
     const result = await syncOnSignIn();
     expect(result.restoredCount).toBe(0);
+    expect(result.restoreIssue).toBe("save-failed");
     expect(window.dispatchEvent).not.toHaveBeenCalled();
     expect(store.get(STORAGE_KEY)).toBe(before);
   });
@@ -195,6 +196,44 @@ describe("syncOnSignIn の結果を事実どおりに返す", () => {
     vi.unstubAllGlobals();
     vi.clearAllMocks();
     vi.stubEnv("NEXT_PUBLIC_API_URL", "https://example.com/api");
+  });
+
+  it("読み込み失敗と端末からの控えの成功を別に返す", async () => {
+    const store = mockWindow("1", [makeLog("local")]);
+    const before = store.get(STORAGE_KEY);
+    vi.mocked(fetchAuthSession).mockResolvedValue(signedInSession());
+    const mock = vi.fn().mockResolvedValueOnce({ ok: false, status: 503 }).mockResolvedValue({ ok: true });
+    vi.stubGlobal("fetch", mock);
+    const { syncOnSignIn } = await import("@/lib/sync");
+    const result = await syncOnSignIn();
+    expect(result).toMatchObject({ restoreIssue: "failed", restoredCount: 0, backedUp: true, backupTotal: 1 });
+    expect(store.get(STORAGE_KEY)).toBe(before);
+    expect(window.dispatchEvent).not.toHaveBeenCalled();
+    expect(mock.mock.calls.map(([, init]) => init.method ?? "GET")).toEqual(["GET", "POST"]);
+  });
+
+  it("読み込み時の認証拒否では書き込みも削除も止める", async () => {
+    const store = mockWindow("1", [makeLog("local")]);
+    store.set("carequest-pending-cloud-deletes-v1", JSON.stringify(["undone"]));
+    vi.mocked(fetchAuthSession).mockResolvedValue(signedInSession());
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 401 }));
+    const { syncOnSignIn } = await import("@/lib/sync");
+    expect(await syncOnSignIn()).toMatchObject({ blocked: "auth-unconfirmed", backedUp: false });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(store.get(SIGNED_IN_FLAG_KEY)).toBe("1");
+    expect(store.get("carequest-pending-cloud-deletes-v1")).toBe(JSON.stringify(["undone"]));
+  });
+
+  it("一部不正なら、未取り消しの有効な新規分だけを足す", async () => {
+    const store = mockWindow("1", [makeLog("local")]);
+    store.set("carequest-pending-cloud-deletes-v1", JSON.stringify(["undone"]));
+    vi.mocked(fetchAuthSession).mockResolvedValue(signedInSession());
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
+      ok: true, json: async () => [makeLog("undone"), makeLog("local"), null, makeLog("new")],
+    }));
+    const { syncOnSignIn } = await import("@/lib/sync");
+    expect(await syncOnSignIn()).toMatchObject({ restoreIssue: "partial", restoredCount: 1 });
+    expect(JSON.parse(store.get(STORAGE_KEY)!).logs.map((log: CareLog) => log.id)).toEqual(["local", "new"]);
   });
 
   it("バックアップが失敗したら backedUp は false、件数は返す(#2)", async () => {

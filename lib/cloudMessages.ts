@@ -1,5 +1,5 @@
 import type { BackupResult } from "@/lib/api";
-import type { SignInSyncResult } from "@/lib/sync";
+import type { RestoreResult, SignInSyncResult } from "@/lib/sync";
 
 // クラウド控えの知らせ(2026-09-14 /hci-check「クラウド控え」)。
 // 「試みた」を「できた」と同じ言い方にしない。システムが知っている以上を言わない。
@@ -20,6 +20,31 @@ export const AUTO_BACKUP_PAUSED_NOTE =
 export const SESSION_LOST_MESSAGE =
   "ログインが切れたため、クラウドへ控えられませんでした。記録はこの端末に残っています。ホームでもう一度ログインすると、また控えます。";
 
+export const LOGIN_UNCONFIRMED =
+  "ログインを確かめられませんでした。この端末の記録はそのままです。";
+
+function restoreIssueMessage(issue: NonNullable<SignInSyncResult["restoreIssue"]>, count: number): string {
+  if (issue === "partial") {
+    const saved = count > 0 ? `${count}件の記録を読み込みました。` : "";
+    return `${saved}一部の記録を読み込めませんでした。`;
+  }
+  if (issue === "save-failed") {
+    return "保存できませんでした。端末の空き容量をお確かめください。";
+  }
+  return "クラウドの記録を読み込めませんでした。この端末の記録はそのままです。";
+}
+
+export function restoreMessage(result: RestoreResult): string {
+  if (result.status === "auth-unconfirmed") return LOGIN_UNCONFIRMED;
+  if (result.status !== "ok") {
+    return restoreIssueMessage(result.status, result.status === "partial" ? result.restoredCount : 0);
+  }
+  if (result.empty) return "クラウドの控えに記録はありませんでした。";
+  return result.restoredCount > 0
+    ? `${result.restoredCount}件の記録を読み込みました。`
+    : "新しく増えた記録はありませんでした。";
+}
+
 export function signInSyncMessage(result: SignInSyncResult): string {
   if (result.blocked === "other-account") {
     return OTHER_ACCOUNT;
@@ -30,7 +55,16 @@ export function signInSyncMessage(result: SignInSyncResult): string {
   if (result.blocked === "unknown") {
     return "ログインしている人を確かめられなかったため、クラウドとのやりとりを止めました。記録はこの端末に残っています。";
   }
+  const retry = "「クラウドと同期する」でもう一度試せます。";
+  if (result.blocked === "auth-unconfirmed") return LOGIN_UNCONFIRMED + retry;
   const n = result.restoredCount;
+  if (result.restoreIssue) {
+    const read = restoreIssueMessage(result.restoreIssue, n);
+    if (result.paused) return read + PAUSED_SUFFIX + retry;
+    if (result.backedUp) return read + "端末の記録はクラウドに控えました。" + retry;
+    if (result.backupTotal > 0) return read + "クラウドにも控えられませんでした。" + retry;
+    return read + retry;
+  }
   if (n > 0) {
     if (result.paused) {
       return `クラウドから${n}件の記録を読み込みました。${PAUSED_SUFFIX}`;

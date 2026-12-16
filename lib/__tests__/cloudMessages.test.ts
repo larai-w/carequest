@@ -59,6 +59,33 @@ describe("signInSyncMessage(#2)", () => {
 });
 
 describe("signInSyncMessage と通信できないとき", () => {
+  it("読み込めなかったときは、空や完了とせず、やり直す場所を伝える", () => {
+    const message = signInSyncMessage({ ...base, restoreIssue: "failed" });
+    expect(message).toContain("読み込めませんでした");
+    expect(message).toContain("クラウドと同期する");
+    expect(message).not.toMatch(/0件|まだありません|完了|控えました|切れ/);
+  });
+
+  it("控えの成功と読み込みの失敗を両方伝える", () => {
+    const message = signInSyncMessage({ ...base, restoreIssue: "failed", backedUp: true, backupTotal: 1 });
+    expect(message).toContain("読み込めませんでした");
+    expect(message).toContain("控えました");
+  });
+
+  it("一部だけ読み込めても完了にしない", () => {
+    const message = signInSyncMessage({ ...base, restoreIssue: "partial", restoredCount: 1, paused: true });
+    expect(message).toContain("1件");
+    expect(message).toContain("一部");
+    expect(message).toContain("止めています");
+    expect(message).not.toMatch(/完了|控えました/);
+  });
+
+  it("ログインを確認できなくても、切れたとは決めつけない", () => {
+    const message = signInSyncMessage({ ...base, blocked: "auth-unconfirmed" });
+    expect(message).toContain("ログインを確かめられません");
+    expect(message).not.toMatch(/切れ|控えました|まだありません/);
+  });
+
   it("ログインが切れたとは言わず、通信できなかったと言う", () => {
     const message = signInSyncMessage({ ...base, blocked: "unreachable" });
     expect(message).toContain("通信");
