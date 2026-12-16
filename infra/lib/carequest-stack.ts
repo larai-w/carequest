@@ -201,6 +201,7 @@ export class CareQuestStack extends cdk.Stack {
     const alertTopic = new sns.Topic(this, 'CareQuestAlertTopic', {
       topicName: 'CareQuestAlerts',
       displayName: 'Care Quest Alerts',
+      enforceSSL: true,
     });
 
     // CDK context (-c alertEmail=...) または環境変数がある場合のみメール購読を追加
