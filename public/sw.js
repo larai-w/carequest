@@ -99,6 +99,9 @@ async function networkFirst(request) {
     // オフライン時: このリクエストのキャッシュ → シェルのトップ順にフォールバック。
     const cached = await cache.match(request);
     if (cached) return cached;
+    // The home HTML is not a route payload. Let the router fall back to
+    // document navigation when a data request has no cached response.
+    if (request.mode !== "navigate") return Response.error();
     const shell = await cache.match(`${BASE}`);
     if (shell) return shell;
     return new Response(

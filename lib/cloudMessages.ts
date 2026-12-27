@@ -24,6 +24,10 @@ export const LOGIN_UNCONFIRMED =
   "ログインを確かめられませんでした。この端末の記録はそのままです。";
 
 function restoreIssueMessage(issue: NonNullable<SignInSyncResult["restoreIssue"]>, count: number): string {
+  if (issue === "storage-unavailable") {
+    const saved = count > 0 ? `${count}件の記録を読み込みました。` : "";
+    return saved + "端末の記録か取り消しの控えを確認できず、同期を止めました。端末のデータを消さずに画面を再読み込みしてください。";
+  }
   if (issue === "partial") {
     const saved = count > 0 ? `${count}件の記録を読み込みました。` : "";
     return `${saved}一部の記録を読み込めませんでした。`;
@@ -60,6 +64,7 @@ export function signInSyncMessage(result: SignInSyncResult): string {
   const n = result.restoredCount;
   if (result.restoreIssue) {
     const read = restoreIssueMessage(result.restoreIssue, n);
+    if (result.restoreIssue === "storage-unavailable") return read;
     if (result.paused) return read + PAUSED_SUFFIX + retry;
     if (result.backedUp) return read + "端末の記録はクラウドに控えました。" + retry;
     if (result.backupTotal > 0) return read + "クラウドにも控えられませんでした。" + retry;
