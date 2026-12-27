@@ -4,7 +4,7 @@ import { getTodayDate } from "@/lib/date";
 // 後方互換のため再エクスポート。新しい参照は lib/date.ts を直接使う。
 export { getTodayDate };
 
-const STORAGE_KEY = "carequest-state-v1";
+export const CARE_STATE_KEY = "carequest-state-v1";
 
 // スキーマバージョン。保存データの構造を変えたら上げ、migration を追加する。
 // このアプリでは localStorage が唯一の保存先なので、破損・旧構造でも
@@ -397,7 +397,7 @@ function protectOriginal(issue: ReadIssue) {
 function readStoredRecord(): RawRecord | null {
   let raw: string | null;
   try {
-    raw = window.localStorage.getItem(STORAGE_KEY);
+    raw = window.localStorage.getItem(CARE_STATE_KEY);
   } catch {
     protectOriginal("unavailable");
     return null;
@@ -476,7 +476,7 @@ export function resetCareState(): boolean {
   }
 
   try {
-    window.localStorage.removeItem(STORAGE_KEY);
+    window.localStorage.removeItem(CARE_STATE_KEY);
     return true;
   } catch {
     // localStorage へのアクセス自体が失敗するケース(プライベートモード等)。
@@ -503,7 +503,7 @@ export function saveCareState(state: CareStorageState): boolean {
     // 常に最新スキーマバージョンで保存する。
     // TODO: AWS へ移行する際は、この保存処理を API Gateway + Lambda + DynamoDB へ置き換えます。
     const persisted: PersistedState = { version: CURRENT_SCHEMA_VERSION, ...state };
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(persisted));
+    window.localStorage.setItem(CARE_STATE_KEY, JSON.stringify(persisted));
     return true;
   } catch {
     // 保存に失敗しても画面は継続できるようにします。
