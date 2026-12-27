@@ -371,43 +371,69 @@ export interface LoadReport {
   recovered: boolean;
 }
 
-/**
- * 救済が発生したかどうかも含めてロードする。
- * ホーム等で「整えて復元しました」を一度だけ知らせるために使う。
- */
-export function loadCareStateWithReport(): LoadReport {
-  if (typeof window === "undefined") {
-    return { state: createInitialState(), recovered: false };
-  }
+// 読み込みに失敗した画面の初期値を、その後の保存で原本に書き戻さない。
+// 一度読めても古い画面が残るため、このタブの再読み込みまで保護を続ける。
+type ReadIssue = "unavailable" | "invalid" | "newer";
+let readIssue: ReadIssue | null = null;
+const issueListeners = new Set<() => void>();
 
+export function getStorageReadIssue(): ReadIssue | null {
+  return readIssue;
+}
+
+export function subscribeStorageReadIssue(listener: () => void): () => void {
+  issueListeners.add(listener);
+  return () => { issueListeners.delete(listener); };
+}
+
+function protectOriginal(issue: ReadIssue) {
+  if (readIssue !== null) return;
+  readIssue = issue;
+  // 表示の初期化中にも読み込みが走るため、通知は現在の処理が終わってから。
+  queueMicrotask(() => issueListeners.forEach((listener) => listener()));
+}
+
+// キーの未作成と、既存データを確認できない場合を区別する。
+function readStoredRecord(): RawRecord | null {
   let raw: string | null;
   try {
     raw = window.localStorage.getItem(STORAGE_KEY);
   } catch {
-    // localStorage 自体にアクセスできない(プライベートモード等)場合。
-    // これは「保存データの破損」ではないので recovered は立てない。
-    return { state: createInitialState(), recovered: false };
+    protectOriginal("unavailable");
+    return null;
   }
-
-  if (!raw) {
-    return { state: createInitialState(), recovered: false };
-  }
+  if (raw === null) return null;
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    // JSON 全体が壊れているときだけ、初期状態への全落ちが避けられない。
-    // 救済フラグを立てて、ユーザーには穏やかに知らせる。
-    return { state: createInitialState(), recovered: true };
+    protectOriginal("invalid");
+    return null;
   }
-
   if (!isRecord(parsed)) {
-    return { state: createInitialState(), recovered: true };
+    protectOriginal("invalid");
+    return null;
   }
+  if (detectVersion(parsed) > CURRENT_SCHEMA_VERSION) {
+    protectOriginal("newer");
+    return null;
+  }
+  if (parsed.logs !== undefined && !Array.isArray(parsed.logs)) {
+    protectOriginal("invalid");
+  }
+  return parsed;
+}
 
-  const migrated = runMigrations(parsed);
-  return sanitizeState(migrated);
+export function loadCareStateWithReport(): LoadReport {
+  if (typeof window === "undefined") {
+    return { state: createInitialState(), recovered: false };
+  }
+  const record = readStoredRecord();
+  if (record === null) {
+    return { state: createInitialState(), recovered: readIssue === "invalid" };
+  }
+  return sanitizeState(runMigrations(record));
 }
 
 /**
@@ -470,6 +496,10 @@ export function saveCareState(state: CareStorageState): boolean {
   }
 
   try {
+    // 表示後に元のデータが読めなくなった場合も、上書きせず失敗を返す。
+    if (readIssue !== null) return false;
+    readStoredRecord();
+    if (getStorageReadIssue() !== null) return false;
     // 常に最新スキーマバージョンで保存する。
     // TODO: AWS へ移行する際は、この保存処理を API Gateway + Lambda + DynamoDB へ置き換えます。
     const persisted: PersistedState = { version: CURRENT_SCHEMA_VERSION, ...state };

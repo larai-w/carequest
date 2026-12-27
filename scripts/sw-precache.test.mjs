@@ -45,3 +45,33 @@ test('a missing static asset prevents activation of a partial cache', async () =
   await assert.rejects(pending, /404/);
   assert.equal(activated, false);
 });
+
+test('offline cache miss returns the home shell only for document navigations', async () => {
+  const origin = 'https://example.invalid';
+  const handlers = {};
+  const shell = new Response('home', { headers: { 'Content-Type': 'text/html' } });
+  const cached = new Response('route', { headers: { 'Content-Type': 'text/x-component' } });
+  const cache = {
+    match: async key => {
+      if (key === '/carequest/') return shell;
+      if (key.url === origin + '/carequest/quest/index.txt?_rsc=hit') return cached;
+    },
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'public/sw.js'), 'utf8'), {
+    self: { location: { origin }, addEventListener: (type, cb) => { handlers[type] = cb; } },
+    caches: { open: async () => cache },
+    fetch: async () => { throw new TypeError('offline'); },
+    URL, Response,
+  });
+  const request = (suffix, mode) => {
+    let result;
+    handlers.fetch({
+      request: { url: origin + '/carequest/' + suffix, method: 'GET', mode },
+      respondWith: pending => { result = pending; },
+    });
+    return result;
+  };
+  assert.equal(await request('quest/index.txt?_rsc=hit', 'cors'), cached);
+  assert.equal(await request('quest/', 'navigate'), shell);
+  assert.equal((await request('quest/index.txt?_rsc=miss', 'cors')).type, 'error');
+});

@@ -1,7 +1,7 @@
-import { loadCareState, saveCareState } from "@/lib/storage";
+import { getStorageReadIssue, loadCareState, saveCareState } from "@/lib/storage";
 import { backupCareLogs, checkCurrentDeviceOwner, checkSignIn, deleteCloudEntry, fetchCareEntriesResult } from "@/lib/api";
 import { mergeRestoredLogs } from "@/lib/backup";
-import { flushPendingCloudDeletes, withoutPendingDeletes } from "@/lib/cloudDeletes";
+import { flushPendingCloudDeletes, trackDeletesDuringRestore } from "@/lib/cloudDeletes";
 
 // サインイン時の自動同期(Phase B)。Phase A の関数(復元・バックアップ)を
 // オーケストレーションするだけで、新しい同期ロジックは発明しない。
@@ -30,17 +30,31 @@ export type RestoreResult =
   | { status: "ok"; restoredCount: number; empty: boolean }
   | { status: "partial"; restoredCount: number }
   | { status: "auth-unconfirmed" }
+  | { status: "storage-unavailable" }
   | { status: "failed" }
   | { status: "save-failed" };
 
 /** ログインと端末の持ち主を確認した後の、手動・自動共通の復元処理。 */
 export async function restoreCloudEntries(): Promise<RestoreResult> {
-  const read = await fetchCareEntriesResult();
+  if (getStorageReadIssue()) return { status: "storage-unavailable" };
+  const guard = trackDeletesDuringRestore();
+  if (guard === null) return { status: "storage-unavailable" };
+  let read;
+  try {
+    read = await fetchCareEntriesResult();
+  } finally {
+    guard.finish();
+  }
   if (read.status !== "ok") return read;
   try {
-    const entries = withoutPendingDeletes(read.entries);
-    const { state, importedLogCount } = mergeRestoredLogs(loadCareState(), entries);
-    if (importedLogCount > 0 && !saveCareState(state)) return { status: "save-failed" };
+    const entries = guard.filter(read.entries);
+    if (entries === null) return { status: "storage-unavailable" };
+    const local = loadCareState();
+    if (getStorageReadIssue()) return { status: "storage-unavailable" };
+    const { state, importedLogCount } = mergeRestoredLogs(local, entries);
+    if (importedLogCount > 0 && !saveCareState(state)) {
+      return { status: getStorageReadIssue() ? "storage-unavailable" : "save-failed" };
+    }
     if (read.partial) return { status: "partial", restoredCount: importedLogCount };
     return { status: "ok", restoredCount: importedLogCount, empty: read.entries.length === 0 };
   } catch {
@@ -62,7 +76,7 @@ export interface SignInSyncResult {
   // クラウドとのやりとりを止めた理由(#1)。null なら止めていない。
   // unreachable: 通信できず、ログインしているか確かめられなかった。
   blocked: null | "other-account" | "unknown" | "unreachable" | "auth-unconfirmed";
-  restoreIssue?: "failed" | "partial" | "save-failed";
+  restoreIssue?: "failed" | "partial" | "save-failed" | "storage-unavailable";
 }
 
 /**
@@ -102,11 +116,17 @@ export async function syncOnSignIn(): Promise<SignInSyncResult> {
   // 2. バックアップ(ローカル→サーバー)。復元後の和集合(全 logs)を冪等 PUT。
   //    以前に送信できなかった記録もここでまとめて再送される。
   //    クラウドの記録を削除した後など、自動で控えるのを止めているときは送らない(#4)。
+  // 通信失敗だけなら端末の記録を送れる。端末の状態が不明なら送信も削除もしない。
+  const local = restore.status === "storage-unavailable" ? null : loadCareState();
+  if (!local || getStorageReadIssue()) {
+    return { skipped: false, restoredCount, backedUp: false, backupTotal: 0, paused: false,
+      blocked: null, restoreIssue: "storage-unavailable" };
+  }
   let backedUp = false;
   let backupTotal = 0;
   let paused = false;
   try {
-    const result = await backupCareLogs(loadCareState().logs, { auto: true });
+    const result = await backupCareLogs(local.logs, { auto: true });
     if (result.skipped) {
       paused = result.reason === "paused";
     } else {

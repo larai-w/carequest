@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import type { ReactNode } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
+import { getStorageReadIssue, subscribeStorageReadIssue } from "@/lib/storage";
 import { PRODUCT_NAME } from "@/lib/brand";
 
 type NavIcon = "home" | "quest" | "community" | "reflection" | "about";
@@ -48,6 +49,8 @@ const iconPaths: Record<NavIcon, ReactNode> = {
 
 export default function Layout({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  const readIssue = useSyncExternalStore(subscribeStorageReadIssue, getStorageReadIssue, () => null);
+  const usesRecords = ["", "/quest", "/reflection", "/community"].includes(pathname.replace(/\/$/, ""));
 
   return (
     <div className="min-h-screen bg-[radial-gradient(circle_at_top,_#fff7ed,_#fdf2f8_60%,_#fef3c7)] text-stone-700">
@@ -66,7 +69,32 @@ export default function Layout({ children }: { children: ReactNode }) {
           </div>
         </header>
 
-        <main className="flex-1">{children}</main>
+        <main className="flex-1">
+          {usesRecords && readIssue ? (
+            <section role="alert" className="rounded-3xl border border-amber-200 bg-white p-5 shadow-sm">
+              <h2 className="text-lg font-semibold text-stone-900">記録を読み込めませんでした</h2>
+              <p className="mt-3 text-base leading-7">
+                元の記録を守るため、保存を止めています。
+              </p>
+              <p className="mt-2 text-base leading-7">
+                {readIssue === "newer"
+                  ? "このアプリより新しい形式です。記録を作ったときのバージョンをご確認ください。"
+                  : "端末のデータを消さずに、もう一度読み込んでください。"}
+              </p>
+              <button type="button" onClick={() => window.location.reload()}
+                className="mt-5 min-h-[48px] w-full rounded-2xl bg-amber-200 px-4 py-3 font-semibold text-stone-900 focus-visible:outline-2 focus-visible:outline-offset-4">
+                もう一度読み込む
+              </button>
+              <p className="mt-4 text-base leading-7 text-stone-600">
+                何度も出るときは、
+                <Link href="/about" className="font-semibold text-amber-800 underline underline-offset-4">
+                  このアプリの案内
+                </Link>
+                にある「運営元・お問い合わせ」からお知らせください。
+              </p>
+            </section>
+          ) : children}
+        </main>
 
         <nav
           aria-label="メインナビゲーション"
