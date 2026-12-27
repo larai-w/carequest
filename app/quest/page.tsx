@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { changeLogs, watchCareState } from "@/lib/logChanges";
 import Layout from "@/components/Layout";
 import TaskReadingCard from "@/components/TaskReadingCard";
 import { readingForTask, alreadyShownToday, markShownToday, type Reading } from "@/lib/taskReading";
@@ -16,7 +17,7 @@ import { formatLogWhen, getTodayDate } from "@/lib/date";
 import { backupCareLogs, deleteCloudEntry } from "@/lib/api";
 import {
   flushPendingCloudDeletes,
-  markDeletedForCloud,
+  saveWithPendingDeletion,
   pendingCloudDeletes,
   unmarkDeletedForCloud,
 } from "@/lib/cloudDeletes";
@@ -86,18 +87,45 @@ function loadQuestViewState(): QuestViewState {
   };
 }
 
+const initialMessage = "今日の介護に、ちゃんと意味があります。";
+
 export default function QuestPage() {
   const [viewState, setViewState] = useHydratedState<QuestViewState>(
     serverQuestViewState,
     loadQuestViewState,
   );
-  const [message, setMessage] = useState("今日の介護に、ちゃんと意味があります。");
+  const [message, setMessage] = useState(initialMessage);
   const [customTaskInput, setCustomTaskInput] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   // 同一タスクの連打ガード: 最後に記録した { taskId, 時刻 } を保持し、
   // 500ms 以内の同一タスク再タップを無視する(誤操作による重複記録・バースト送信の防止)。
   const lastTapRef = useRef<{ taskId: string; at: number } | null>(null);
   const { logs, energyLevel, todayPoints, restMode, customTasks, lastRecordedLog, undoneRecord, recordSaveFailedTitle, removedCustomTask } = viewState;
+
+  const [changeError, setChangeError] = useState("");
+  const runChange = (change: () => void) => {
+    setChangeError("");
+    void changeLogs(change, () => setChangeError("記録を変更できませんでした。もう一度お試しください。"));
+  };
+
+  useEffect(() => watchCareState((cleared, dayChanged) => {
+    const latest = loadQuestViewState();
+    if (dayChanged) setMessage(initialMessage);
+    setViewState(current => ({
+      ...current,
+      logs: latest.logs,
+      todayPoints: latest.todayPoints,
+      energyLevel: latest.energyLevel,
+      restMode: latest.restMode,
+      customTasks: latest.customTasks,
+      lastRecordedLog: !cleared && latest.logs.some(log => log.id === current.lastRecordedLog?.id)
+        ? current.lastRecordedLog : null,
+      undoneRecord: !cleared && !latest.logs.some(log => log.id === current.undoneRecord?.id)
+        ? current.undoneRecord : null,
+      removedCustomTask: cleared ? null : current.removedCustomTask,
+    }));
+    setChangeError("");
+  }), [setViewState]);
 
   const completedCount = useMemo(() => logs.filter((log) => log.date === getTodayDate()).length, [logs]);
   // 直前の記録と同じケアが少し前にもあるか(候補 #6)。重なって押したときに気づけるようにする。
@@ -186,38 +214,30 @@ export default function QuestPage() {
     setViewState((current) => ({ ...current, recordSaveFailedTitle: null }));
   };
 
-  const handleSelectTask = (task: CareTask) => {
-    // 連打ガード: 同一タスクを 500ms 以内に再タップしたら無視する。
-    const now = Date.now();
-    const last = lastTapRef.current;
-    if (last && last.taskId === task.id && now - last.at < 500) {
-      return;
-    }
-    lastTapRef.current = { taskId: task.id, at: now };
-    // 前の記録の控えの知らせを、新しい記録のカードに持ち越さない(2026-10-03 Qwen レビュー #5)。
-    setSyncStatus("");
-    setSyncNeedsAttention(false);
-
+  const recordTask = (task: CareTask) => {
+    const state = loadCareState();
     const today = getTodayDate();
+    const baseId = `${task.id}-${Date.now()}`;
+    let id = baseId;
+    for (let suffix = 1; state.logs.some(log => log.id === id); suffix++) {
+      id = `${baseId}-${suffix}`;
+    }
     const nextLog: CareLog = {
-      id: `${task.id}-${Date.now()}`,
+      id,
       taskId: task.id,
       title: task.title,
       points: task.points,
       completedAt: new Date().toISOString(),
       date: today,
-      energyLevel,
+      energyLevel: state.user.energyLevel,
     };
 
-    const nextLogs = [...logs, nextLog];
-    const nextPoints = todayPoints + task.points;
-
-    const state = loadCareState();
+    const nextLogs = [...state.logs, nextLog];
+    const { todayPoints: nextPoints, completedCount: count } = recalcTodayStats(nextLogs, today);
     const saveOk = saveCareState({
       ...state,
       user: {
         ...state.user,
-        energyLevel,
         todayPoints: nextPoints,
         lastActiveDate: today,
       },
@@ -240,11 +260,12 @@ export default function QuestPage() {
       ...current,
       logs: nextLogs,
       todayPoints: nextPoints,
+      energyLevel: state.user.energyLevel,
       lastRecordedLog: nextLog,
       undoneRecord: null,
       recordSaveFailedTitle: null,
     }));
-    setMessage(getEncouragementMessage(energyLevel, nextPoints, nextLogs.filter((log) => log.date === today).length, task.title));
+    setMessage(getEncouragementMessage(state.user.energyLevel, nextPoints, count, task.title));
     setAutoBackupPaused(isAutoBackupPaused());
 
     // 記録は上で確定済み。バックアップはデバウンスして背景で行う(10秒ルール)。
@@ -262,22 +283,39 @@ export default function QuestPage() {
 
   };
 
+  const handleSelectTask = (task: CareTask) => {
+    // 連打ガード: 同一タスクを 500ms 以内に再タップしたら無視する。
+    const now = Date.now();
+    const last = lastTapRef.current;
+    if (last && last.taskId === task.id && now - last.at < 500) {
+      return;
+    }
+    lastTapRef.current = { taskId: task.id, at: now };
+    // 前の記録の控えの知らせを、新しい記録のカードに持ち越さない(2026-10-03 Qwen レビュー #5)。
+    setSyncStatus("");
+    setSyncNeedsAttention(false);
+
+    runChange(() => recordTask(task));
+  };
+
   const handleUndoLastRecord = () => {
     if (!lastRecordedLog) {
       return;
     }
 
     const state = loadCareState();
+    // 二度押しで同じ操作が並んだとき、最初の「元に戻す」を消さない。
+    if (!state.logs.some(log => log.id === lastRecordedLog.id)) return;
     const nextLogs = removeLog(state.logs, lastRecordedLog.id);
     const { todayPoints: nextPoints } = recalcTodayStats(nextLogs, getTodayDate());
-    const saveOk = saveCareState({
+    const saveOk = saveWithPendingDeletion(lastRecordedLog.id, () => saveCareState({
       ...state,
       logs: nextLogs,
       user: { ...state.user, todayPoints: nextPoints },
-    });
+    }));
 
     if (!saveOk) {
-      setViewState((current) => ({ ...current, saveFailed: true }));
+      setChangeError("取り消しできませんでした。記録はそのまま残っています。");
       return;
     }
 
@@ -290,7 +328,6 @@ export default function QuestPage() {
     }));
     setMessage("記録を取り消しました。今日のことは、必要なときにまた残せます。");
     // クラウドに控えていた分も消す(候補 #3)。消すのは scheduleBackup の中で順に行う。
-    markDeletedForCloud(lastRecordedLog.id);
     scheduleBackup();
   };
 
@@ -302,6 +339,7 @@ export default function QuestPage() {
     setSyncStatus("");
     setSyncNeedsAttention(false);
     const state = loadCareState();
+    if (state.logs.some(log => log.id === undoneRecord.id)) return;
     const nextLogs = restoreLog(state.logs, undoneRecord);
     const { todayPoints: nextPoints } = recalcTodayStats(nextLogs, getTodayDate());
     const saveOk = saveCareState({
@@ -417,6 +455,12 @@ export default function QuestPage() {
           <p className="mt-2 text-base text-stone-600">{message}</p>
         </section>
 
+        {changeError && (
+          <p role="alert" className="rounded-2xl border border-amber-300 bg-white p-4 text-stone-800">
+            {changeError}
+          </p>
+        )}
+
         {recordSaveFailedTitle && (
           <section
             aria-label="記録を保存できませんでした"
@@ -461,7 +505,7 @@ export default function QuestPage() {
             )}
             <button
               type="button"
-              onClick={handleUndoLastRecord}
+              onClick={() => runChange(handleUndoLastRecord)}
               aria-label="直前の記録を取り消す"
               className="mt-3 min-h-[44px] rounded-full bg-white px-3 py-2 text-sm font-semibold text-stone-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-2"
             >
@@ -473,7 +517,7 @@ export default function QuestPage() {
         {undoneRecord && (
           <UndoNotice
             message={`「${undoneRecord.title}」の記録を取り消しました。`}
-            onUndo={handleRestoreUndoneRecord}
+            onUndo={() => runChange(handleRestoreUndoneRecord)}
           />
         )}
 

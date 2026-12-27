@@ -12,6 +12,7 @@
  */
 
 import { useEffect, useMemo, useState } from "react";
+import { watchCareState } from "@/lib/logChanges";
 import Layout from "@/components/Layout";
 import EncouragementCard from "@/components/EncouragementCard";
 import StatCard from "@/components/StatCard";
@@ -26,7 +27,8 @@ import type { CareLog } from "@/lib/types";
 
 export default function CommunityPage() {
   // サーバー/クライアント初回描画は空配列で一致させ、マウント後に localStorage から読む。
-  const [logs] = useHydratedState<CareLog[]>([], () => loadCareState().logs);
+  const [logs, setLogs] = useHydratedState<CareLog[]>([], () => loadCareState().logs);
+  useEffect(() => watchCareState(() => setLogs(loadCareState().logs)), [setLogs]);
 
   // 今日のともしび(T54): 匿名の人数を背景で取得する。
   // 取得前・失敗時は presenceMessage(null) のフォールバック文言のまま

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { changeLogs, watchCareState } from "@/lib/logChanges";
 import Layout from "@/components/Layout";
 import EncouragementCard from "@/components/EncouragementCard";
 import BackupReminderCard from "@/components/BackupReminderCard";
@@ -14,7 +15,7 @@ import { clearCloudState, isAutoBackupPaused, resumeAutoBackup, shouldResumeAuto
 import { backupStatusMessage, LOGIN_UNCONFIRMED, restoreMessage } from "@/lib/cloudMessages";
 import {
   flushPendingCloudDeletes,
-  markDeletedForCloud,
+  saveWithPendingDeletion,
   pendingCloudDeletes,
   unmarkDeletedForCloud,
 } from "@/lib/cloudDeletes";
@@ -105,6 +106,30 @@ export default function ReflectionPage() {
     serverReflectionViewState,
     loadReflectionViewState,
   );
+  useEffect(() => watchCareState((cleared) => {
+    const latest = loadReflectionViewState();
+    setViewState((current) => ({
+      ...current,
+      allLogs: latest.allLogs,
+      logs: latest.logs,
+      totalLogCount: latest.totalLogCount,
+      recentDays: latest.recentDays,
+      goodThings: latest.goodThings,
+      showResetConfirm: false,
+      // 別タブの記録が増えても入力中のひとことは置き換えない。
+      note: cleared ? latest.note : current.note,
+      lastRemovedLog: !cleared && current.lastRemovedLog &&
+        !latest.allLogs.some(log => log.id === current.lastRemovedLog?.id)
+        ? current.lastRemovedLog : null,
+      logNotice: "",
+    }));
+  }), [setViewState]);
+
+  const runChange = useCallback((change: () => void) => {
+    void changeLogs(change, () => setViewState(current => ({
+      ...current, logNotice: "記録を変更できませんでした。もう一度お試しください。",
+    })));
+  }, [setViewState]);
   const { logs, recentDays, note, goodThings, saveFailed, totalLogCount, lastExportDateAtLoad, exportReminderLastShownAtLoad, exportReminderDismissed, showResetConfirm, resetCompleted, resetFailed, lastRemovedLog, logNotice } = viewState;
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -313,19 +338,21 @@ export default function ReflectionPage() {
   const handleDeleteLog = useCallback(
     (logId: string) => {
       const state = loadCareState();
-      const removed = state.logs.find((log) => log.id === logId) ?? null;
+      const removed = state.logs.find((log) => log.id === logId);
+      // 先の操作が済んでいれば「元に戻す」を残す。他タブの変更は購読側が反映する。
+      if (!removed) return;
       const nextLogs = removeLog(state.logs, logId);
       const today = getTodayDate();
       const { todayPoints: nextTodayPoints } = recalcTodayStats(nextLogs, today);
 
-      const ok = saveCareState({
+      const ok = saveWithPendingDeletion(logId, () => saveCareState({
         ...state,
         logs: nextLogs,
         user: {
           ...state.user,
           todayPoints: nextTodayPoints,
         },
-      });
+      }));
       if (!ok) {
         setViewState((current) => ({
           ...current,
@@ -337,16 +364,14 @@ export default function ReflectionPage() {
       setViewState((current) => ({
         ...current,
         allLogs: nextLogs,
+        totalLogCount: nextLogs.length,
         logs: nextLogs.filter((log) => log.date === today),
         recentDays: getRecentDaySummaries(nextLogs, 7, today, state.goodThingsHistory),
         lastRemovedLog: removed,
         logNotice: "",
       }));
       // クラウドに控えていた分も消す(候補 #3)。通信できなければ控えを残し、次の同期で消す。
-      if (removed) {
-        markDeletedForCloud(removed.id);
-        void flushPendingCloudDeletes(deleteCloudEntry).catch(() => undefined);
-      }
+      void flushPendingCloudDeletes(deleteCloudEntry).catch(() => undefined);
     },
     [setViewState],
   );
@@ -356,6 +381,7 @@ export default function ReflectionPage() {
       return;
     }
     const state = loadCareState();
+    if (state.logs.some(log => log.id === lastRemovedLog.id)) return;
     const nextLogs = restoreLog(state.logs, lastRemovedLog);
     const today = getTodayDate();
     const { todayPoints: nextTodayPoints } = recalcTodayStats(nextLogs, today);
@@ -377,6 +403,7 @@ export default function ReflectionPage() {
     setViewState((current) => ({
       ...current,
       allLogs: nextLogs,
+      totalLogCount: nextLogs.length,
       logs: nextLogs.filter((log) => log.date === today),
       recentDays: getRecentDaySummaries(nextLogs, 7, today, state.goodThingsHistory),
       lastRemovedLog: null,
@@ -483,7 +510,7 @@ export default function ReflectionPage() {
         {lastRemovedLog && (
           <UndoNotice
             message={`「${lastRemovedLog.title}」の記録を取り消しました。`}
-            onUndo={handleUndoRemoveLog}
+            onUndo={() => runChange(handleUndoRemoveLog)}
           />
         )}
 
@@ -504,7 +531,7 @@ export default function ReflectionPage() {
                   <span className="ml-2 text-amber-700">+{log.points}pt</span>
                   <button
                     type="button"
-                    onClick={() => handleDeleteLog(log.id)}
+                    onClick={() => runChange(() => handleDeleteLog(log.id))}
                     aria-label={`${log.title}の記録を取り消す`}
                     className="absolute right-1 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full text-stone-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-2 hover:text-stone-800"
                   >

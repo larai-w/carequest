@@ -9,7 +9,7 @@ import type { SyncResult } from "@/lib/api";
 // - 取り消した id をここに控え、消せたら外す。通信できないときは次の同期で消し直す。
 // - 「元に戻す」で控えから外す(戻した記録を消しに行かない)。
 // - 復元・サインイン同期では、控えにある記録をクラウドから戻さない。
-// - 控えの読み書きに失敗しても、記録の操作そのものは止めない。
+// - 新たな取り消しでは控えを先に確かめ、控えられないときは端末の記録を残す。
 
 const PENDING_KEY = "carequest-pending-cloud-deletes-v1";
 
@@ -28,15 +28,16 @@ function read(): string[] | null {
   }
 }
 
-function write(ids: string[]): void {
+function write(ids: string[]): boolean {
   try {
     if (ids.length === 0) {
       window.localStorage.removeItem(PENDING_KEY);
     } else {
       window.localStorage.setItem(PENDING_KEY, JSON.stringify(ids));
     }
+    return true;
   } catch {
-    // 端末に控えられなくても、記録の取り消しは済んでいる。
+    return false;
   }
 }
 
@@ -59,6 +60,36 @@ export function trackDeletesDuringRestore() {
     return withoutPendingDeletes(logs, pending).filter(log => !excluded.has(log.id));
   }
   return { filter, finish: () => restoring.delete(excluded) };
+}
+
+/**
+ * 取り消す ID を先に控える。save は端末の記録だけを同期的に保存する。
+ * 本体の保存が失敗したら、ここで新しく加えた控えだけを取り消す。
+ * 解除も失敗した場合は、削除直前に端末の記録を再確認して保護する。
+ */
+export function saveWithPendingDeletion(id: string, save: () => boolean): boolean {
+  if (!id.trim() || getStorageReadIssue()) return false;
+  const { logs } = loadCareState();
+  if (getStorageReadIssue() || !logs.some(log => log.id === id)) return false;
+
+  const before = read();
+  if (before === null) return false;
+  const added = !before.includes(id);
+  if (added && !write([...before, id])) return false;
+
+  let saved = false;
+  try {
+    if (added && !read()?.includes(id)) return false;
+    saved = save();
+    if (saved) {
+      for (const excluded of restoring) excluded.add(id);
+    }
+    return saved;
+  } catch {
+    return false;
+  } finally {
+    if (!saved && added) unmarkDeletedForCloud(id);
+  }
 }
 
 export function markDeletedForCloud(id: string): void {
